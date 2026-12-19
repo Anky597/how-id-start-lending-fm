@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>How I'd Start Solving This · Lending Foundation Models</title>
+  <meta name="description" content="A short engineering note on sequence models for lending, joint fusion, explainability, and closing the feedback loop after launch." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="page">
+
+    <!-- Quiet Metadata Header -->
+    <header id="hook" class="prose note-header">
+      <div class="meta-line">Aniket Nikam &middot; How I'd Start Solving This &middot; ~3 min read</div>
+    </header>
+
+    <!-- Opening Hook -->
+    <article>
+      <section class="prose">
+        <h1>Two borrowers. Same 718 CIBIL. Opposite outcomes.</h1>
+        <p class="lead">
+          Both apply for a used-car loan. Both carry a <strong>718 CIBIL score</strong>, <strong>44% average card utilization</strong> over the past two years, <strong>one 30-day late payment</strong>, and <strong>three credit inquiries</strong> in the last twelve months.
+        </p>
+        <p>
+          A standard tabular scorecard gives both of them the exact same risk score: <strong>6.8% probability of default</strong>. Looking at the raw sequence of their lives over 24 months tells a very different story. One had a single rough month and spent a year and a half rebuilding discipline. The other is quietly running out of cash.
+        </p>
+      </section>
+
+      <hr class="section-rule" />
+
+      <!-- SECTION 1: THE PROBLEM -->
+      <section id="problem" class="prose">
+        <div class="kicker">01 &middot; The Problem</div>
+        <h2>Flat features strip out human behavior.</h2>
+        <p>
+          Money moves in sequences because people behave in sequences. A late payment after a hospital bill, followed by 18 steady on-time payments, reflects recovery. Utilization drifting from 24% to 68% alongside three rapid loan inquiries in 90 days reflects mounting liquidity stress.
+        </p>
+        <p>
+          When we compress two years of bureau history into columns like <code>avg_util_24m</code>, <code>max_dpd_24m</code>, and <code>inquiries_12m</code>, order disappears. Move Borrower A's single 30-DPD event across the slider below and watch what happens to both scores.
+        </p>
+      </section>
+
+      <!-- FIGURE 1: Single, crisp, zero-clutter interactive comparison -->
+      <div id="fig-1" class="figure-wrap">
+        <figure>
+          <div class="fig-panel">
+            <div class="fig-top">
+              <span class="fig-title">Figure 1 &middot; Identical summary row, divergent timelines</span>
+              <span class="fig-legend">
+                <span class="leg-item"><span class="leg-line" style="background: var(--cobalt);"></span>Utilization %</span>
+                <span class="leg-item"><span class="leg-dot" style="background: var(--crimson);"></span>30 DPD</span>
+                <span class="leg-item"><span class="leg-dot" style="background: var(--amber);"></span>Inquiry</span>
+              </span>
+            </div>
+
+            <div class="duo-grid">
+              <div class="borrower-col">
+                <div class="borrower-head">
+                  <span class="b-name">Borrower A &middot; Shock &amp; recovery</span>
+                  <span id="score-a" class="b-score is-low">Seq PD 2.1%</span>
+                </div>
+                <div class="b-svg-box">
+                  <svg id="svg-borrower-a" viewBox="0 0 340 142" role="img" aria-label="Borrower A 24-month utilization curve"></svg>
+                </div>
+                <div class="b-stats">
+                  <span>CIBIL 718</span>
+                  <span>avg util 44%</span>
+                  <span>max DPD 30</span>
+                  <span>12m inq 3</span>
+                </div>
+              </div>
+
+              <div class="borrower-col">
+                <div class="borrower-head">
+                  <span class="b-name">Borrower B &middot; Slow spiral</span>
+                  <span id="score-b" class="b-score is-high">Seq PD 17.2%</span>
+                </div>
+                <div class="b-svg-box">
+                  <svg id="svg-borrower-b" viewBox="0 0 340 142" role="img" aria-label="Borrower B 24-month utilization curve"></svg>
+                </div>
+                <div class="b-stats">
+                  <span>CIBIL 718</span>
+                  <span>avg util 44%</span>
+                  <span>max DPD 30</span>
+                  <span>12m inq 3</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <label for="dpd-slider">Move Borrower A's single <strong>30 DPD</strong> month</label>
+                <span id="dpd-readout" class="month-val">Month 06 (18m ago)</span>
+              </div>
+              <div class="slider-track">
+                <span class="slider-bound">M03</span>
+                <input id="dpd-slider" class="clean-range" type="range" min="3" max="23" step="1" value="6" />
+                <span class="slider-bound">M23</span>
+              </div>
+              <div class="live-readout">
+                <span class="rd-static">Static GBDT PD: <strong>6.8%</strong> (both A &amp; B, unchanged)</span>
+                <span class="rd-seq">Borrower A sequence PD: <strong id="rd-seq-a">2.1%</strong> <span id="rd-delta-a">(-475 bps vs static)</span></span>
+                <div id="live-reason" class="live-reason"></div>
+              </div>
+            </div>
+          </div>
+          <figcaption>
+            Illustrative synthetic data. Both 24-month curves sum to exactly 1,056 percentage points (44.0% mean utilization) with 1 event of 30 DPD and 3 inquiries in M13&ndash;M24. Moving the DPD month leaves the static GBDT unchanged because its input row never changes, while the sequence score updates monotonically with recency and prints the dominant leave-one-window-out (LOWO) driver.
+          </figcaption>
+        </figure>
+      </div>
+
+      <section class="prose">
+        <p>
+          Every lending data scientist eventually nods at this example, then immediately asks the right practical question: <em>why have sequence models not replaced GBDT scorecards across every lender yet?</em> Three real walls get in the way.
+        </p>
+        <ul class="walls-list">
+          <li><strong>The baseline wall.</strong> A well-tuned GBDT on bureau and vehicle LTV features is stubbornly strong. Pre-training a sequence encoder separately and concatenating frozen embeddings into LightGBM (late fusion) usually yields little incremental lift.</li>
+          <li><strong>The explainability and validation wall.</strong> Underwriters and regulators require clear adverse-action reasons, not raw attention heatmaps. Meanwhile, random train/test splits leak temporal context and make weak models look strong offline.</li>
+          <li><strong>The post-launch decay wall.</strong> Even a strong model goes stale once live cohorts shift. New self-employed thin-file buyers, seasonal inquiry bursts, and human underwriter overrides create error pockets that static retraining cadences catch far too late.</li>
+        </ul>
+      </section>
+
+      <hr class="section-rule" />
+
+      <!-- SECTION 2: THE END-TO-END METHODOLOGY -->
+      <section id="methodology" class="prose">
+        <div class="kicker">02 &middot; Proposed Methodology</div>
+        <h2>Four stages from raw credit streams to a self-correcting live system.</h2>
+        <p>
+          Training a sequence backbone is only step one. What makes it survive real lending is the full loop below: clean pre-training data, reward-shaped post-training, live drift monitoring, and closed-loop RSI.
+        </p>
+
+        <!-- STAGE 1 -->
+        <div id="stage-data" class="stage-block">
+          <h3><span class="step-num">Stage 1</span>Data generation and pre-training corpus</h3>
+          <p class="stage-lead">
+            Build strict point-in-time event sequences (zero future leakage, PII stripped), augment with counterfactuals so the model explicitly learns order-sensitivity, and co-train via <strong>joint fusion</strong> with static LTV/bureau features.
+          </p>
+          <div class="cue-box" aria-label="Stage 1 pre-training data flow">
+            <div class="cue-row">
+              <span class="cue-tag">Tokenize</span>
+              <span class="cue-pill">M06 &middot; &Delta;30d &middot; DPD:30 &middot; U:68%</span>
+              <span class="cue-arrow">&rarr;</span>
+              <span class="cue-pill">M12 &middot; &Delta;30d &middot; ON_TIME &middot; U:40%</span>
+              <span class="cue-arrow">&rarr;</span>
+              <span class="cue-pill is-blue">Next-event + Masked SSL</span>
+            </div>
+            <div class="cue-row">
+              <span class="cue-tag">Augment</span>
+              <span class="cue-pill is-amber">Counterfactual pairs</span>
+              <span class="cue-arrow">+</span>
+              <span class="cue-pill">Static LTV &amp; Bureau</span>
+              <span class="cue-arrow">&rarr;</span>
+              <span class="cue-pill is-dark">Joint Fusion (nuFormer pattern)</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- STAGE 2 -->
+        <div id="stage-rl" class="stage-block">
+          <h3><span class="step-num">Stage 2</span>Post-training in an RL environment and verifiable evals</h3>
+          <p class="stage-lead">
+            Move beyond cross-entropy: post-train in an offline RL environment with <strong>verifiable financial margin rewards</strong>, distill auditable reason traces into a compact model, and gate promotion on honest out-of-time splits.
+          </p>
+          <div class="cue-box" aria-label="Stage 2 RL post-training and evaluation gate">
+            <div class="cue-row">
+              <span class="cue-tag">RL Reward</span>
+              <span class="cue-pill is-dark">Margin = Spread &minus; (LGD &times; Default) &minus; Policy Penalty</span>
+              <span class="cue-arrow">+</span>
+              <span class="cue-pill is-blue">Reasoning Distillation</span>
+            </div>
+            <div class="cue-row">
+              <span class="cue-tag">Eval Gate</span>
+              <span class="cue-pill is-green">OOT Vintages</span>
+              <span class="cue-pill is-green">Swap-In / Swap-Out</span>
+              <span class="cue-pill is-green">Hard-Cohort Recall</span>
+              <span class="cue-pill is-green">LOWO Reasons</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- STAGE 3 -->
+        <div id="stage-deploy" class="stage-block">
+          <h3><span class="step-num">Stage 3</span>Live deployment, A/B rollout, and drift monitoring</h3>
+          <p class="stage-lead">
+            Ship to shadow mode first (audit reason codes &amp; DS overrides), ramp to micro-allocated A/B with reject inference, and watch three live telemetry layers so drift is caught weeks before 90-DPD matures.
+          </p>
+          <div class="cue-box" aria-label="Stage 3 live deployment and 3-layer drift monitoring">
+            <div class="cue-row">
+              <span class="cue-tag">Rollout</span>
+              <span class="cue-pill">Shadow (log overrides)</span>
+              <span class="cue-arrow">&rarr;</span>
+              <span class="cue-pill is-blue">5% Stratified A/B</span>
+              <span class="cue-arrow">&rarr;</span>
+              <span class="cue-pill is-green">Scaled Traffic</span>
+            </div>
+            <div class="cue-row" style="display: block;">
+              <div class="cue-grid-3">
+                <div class="cue-cell">
+                  <div class="cue-cell-k">1 &middot; Covariate PSI</div>
+                  <div class="cue-cell-v">Inquiry velocity, ticket size &amp; SENP share shift</div>
+                </div>
+                <div class="cue-cell is-warn">
+                  <div class="cue-cell-k">2 &middot; Embedding Drift</div>
+                  <div class="cue-cell-v">Latent vector shift caught before 90-DPD matures</div>
+                </div>
+                <div class="cue-cell is-green">
+                  <div class="cue-cell-k">3 &middot; Unit Economics</div>
+                  <div class="cue-cell-v">Quantized p99 latency &amp; GPU cost / 1k calls</div>
+                </div>
+              </div>
+            </div>
+            <div class="cue-row">
+              <span class="cue-tag">Guardrail</span>
+              <span class="cue-pill is-red">PSI or early bounce spikes</span>
+              <span class="cue-arrow">&rarr;</span>
+              <span class="cue-pill is-amber">Auto-cap &amp; GBDT fallback</span>
+              <span class="cue-arrow">&rarr;</span>
+              <span class="cue-pill is-green">Route slice to RSI</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- STAGE 4 -->
+        <div id="stage-rsi" class="stage-block">
+          <h3><span class="step-num">Stage 4</span>Production RSI closed loop</h3>
+          <p class="stage-lead">
+            Feed live overrides, early bounces, and drift-flagged slices straight back into targeted retraining—paired with a prime replay buffer so the model fixes edge cases without forgetting easy cohorts.
+          </p>
+          <div class="cue-box" aria-label="Stage 4 production RSI loop">
+            <div class="cue-row">
+              <span class="cue-tag">Loop</span>
+              <span class="cue-pill is-red">1. Mine overrides &amp; bounces</span>
+              <span class="cue-arrow">&rarr;</span>
+              <span class="cue-pill is-amber">2. Hard slices + replay</span>
+              <span class="cue-arrow">&rarr;</span>
+              <span class="cue-pill is-blue">3. LoRA / RL update</span>
+              <span class="cue-arrow">&rarr;</span>
+              <span class="cue-pill is-green">4. OOT gate &rarr; Ship</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- FIGURE 2: Clean end-to-end 4-stage lifecycle flow + 2-button RSI toggle -->
+      <div id="fig-2" class="figure-wrap">
+        <figure>
+          <div class="fig-panel">
+            <div class="fig-top">
+              <span class="fig-title">Figure 2 &middot; End-to-end lifecycle: Pre-train &rarr; RL &amp; Evals &rarr; Live Drift Monitor &rarr; RSI Loop</span>
+            </div>
+
+            <div class="flow-hint" aria-hidden="true">Swipe diagram to view full flow &rarr;</div>
+            <div class="flow-box">
+              <svg viewBox="0 0 680 192" role="img" aria-label="Four-stage lending foundation model lifecycle from pre-training data generation to RL post-training, live drift monitoring, and production RSI loop">
+                <defs>
+                  <marker id="arr-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#8C8880" />
+                  </marker>
+                  <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857" />
+                  </marker>
+                </defs>
+
+                <!-- Stage 1 -->
+                <rect x="8" y="24" width="150" height="66" rx="7" fill="#FFFFFF" stroke="#D0CBC1" stroke-width="1.2" />
+                <text x="83" y="42" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" font-weight="600" fill="#1D4ED8">STAGE 1 · PRE-TRAIN</text>
+                <text x="83" y="59" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#161614">Data Gen &amp; SSL</text>
+                <text x="83" y="75" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.4" fill="#5C5952">Tokens · Counterfactuals</text>
+
+                <line x1="158" y1="57" x2="180" y2="57" stroke="#8C8880" stroke-width="1.3" marker-end="url(#arr-gray)" />
+
+                <!-- Stage 2 -->
+                <rect x="184" y="20" width="160" height="74" rx="8" fill="#161614" />
+                <text x="264" y="39" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" font-weight="600" fill="#93C5FD">STAGE 2 · POST-TRAIN</text>
+                <text x="264" y="56" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#FAF9F6">RL Env &amp; Verifiable Evals</text>
+                <text x="264" y="72" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.4" fill="#D6D3CD">Joint fusion · Margin reward</text>
+                <text x="264" y="85" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.2" fill="#A7F3D0">OOT · Swap-set · LOWO</text>
+
+                <line x1="344" y1="57" x2="366" y2="57" stroke="#8C8880" stroke-width="1.3" marker-end="url(#arr-gray)" />
+
+                <!-- Stage 3 -->
+                <rect x="370" y="24" width="152" height="66" rx="7" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.4" />
+                <text x="446" y="42" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" font-weight="600" fill="#1D4ED8">STAGE 3 · LIVE DEPLOY</text>
+                <text x="446" y="59" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#1E3A8A">Shadow &rarr; A/B Rollout</text>
+                <text x="446" y="75" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.4" fill="#1D4ED8">Underwrite · EWS · Coll.</text>
+
+                <line x1="522" y1="57" x2="544" y2="57" stroke="#8C8880" stroke-width="1.3" marker-end="url(#arr-gray)" />
+
+                <!-- Drift Monitor -->
+                <rect x="548" y="24" width="124" height="66" rx="7" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1.2" />
+                <text x="610" y="42" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" font-weight="600" fill="#047857">MONITORING</text>
+                <text x="610" y="59" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#065F46">Drift &amp; Overrides</text>
+                <text x="610" y="75" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.4" fill="#047857">PSI · Emb · Bounces</text>
+
+                <!-- Stage 4 RSI Feedback Loop -->
+                <path d="M 610 90 L 610 148 Q 610 158 600 158 L 274 158 Q 264 158 264 148 L 264 100" fill="none" stroke="#047857" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-green)" />
+
+                <rect x="304" y="141" width="286" height="34" rx="17" fill="#FFFFFF" stroke="#047857" stroke-width="1.15" />
+                <text x="447" y="162" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.8" font-weight="600" fill="#047857">STAGE 4 RSI: Drift &amp; misses &rarr; Hard slice &rarr; OOT gate</text>
+              </svg>
+            </div>
+
+            <div class="rsi-bar">
+              <span class="fig-title">Hard-cohort recall across 4 quarters</span>
+              <div class="toggle-group" role="tablist" aria-label="Compare static launch versus closed-loop RSI">
+                <button type="button" class="toggle-btn" role="tab" aria-selected="false" data-mode="static">Static Launch</button>
+                <button type="button" class="toggle-btn active" role="tab" aria-selected="true" data-mode="rsi">With RSI Loop</button>
+              </div>
+            </div>
+
+            <div class="rsi-chart-box">
+              <svg id="rsi-chart-svg" viewBox="0 0 640 175" role="img" aria-label="Comparison curve of hard-cohort recall for static launch versus closed-loop RSI"></svg>
+            </div>
+            <div id="rsi-summary" class="rsi-summary"></div>
+          </div>
+          <figcaption>
+            Conceptual drift curve illustrating why a static checkpoint erodes as borrower segments shift (74% &rarr; 60% illustrative hard-cohort recall), while failure-driven retraining keeps recall calibrated under OOT vintage gating. Actual verified production numbers from my closed-loop RSI pipeline appear in the table below.
+          </figcaption>
+        </figure>
+      </div>
+
+      <hr class="section-rule" />
+
+      <!-- SECTION 3: PROOF OF WORK -->
+      <section id="work" class="prose">
+        <div class="kicker">03 &middot; Relevant Work</div>
+        <h2>Why I am writing this note.</h2>
+        <p>
+          I have not trained a bureau credit scorecard in production yet, and I want to be straightforward about that. What I have built in production is the underlying loop above: post-training compact foundation models on noisy sequences, building closed-loop RSI failure mining and evaluation harnesses, tracking drift, and driving down serving costs.
+        </p>
+      </section>
+
+      <div class="proof-table-wrap">
+        <table class="proof-table">
+          <thead>
+            <tr>
+              <th>System Built</th>
+              <th>Production Result</th>
+              <th>How It Transfers to Lending</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="col-sys">Task-specific Gemma SLM (LoRA + reasoning distillation)</td>
+              <td class="col-res">97.7 F1 benchmark; 87.7 F1 on noisy call transcripts; recall 73.8% &rarr; 91.3% at 94.9% precision; 11 QPS on 1&times; H100</td>
+              <td class="col-fit">Post-training compact sequence models under strict precision/recall trade-offs rather than relying on giant general models.</td>
+            </tr>
+            <tr>
+              <td class="col-sys">Closed-loop RSI training &amp; eval pipeline</td>
+              <td class="col-res">Held-out weighted F1 80.3 &rarr; 91.7 across 11 languages; overall weighted F1 83.7 &rarr; 93.1</td>
+              <td class="col-fit">Turning live failure modes (underwriter overrides, early bounces, swap-in misses) into gated, targeted retraining cycles.</td>
+            </tr>
+            <tr>
+              <td class="col-sys">Noisy sequence &amp; audio model lineup</td>
+              <td class="col-res">ML + DSP mono-to-stereo speaker diarization; open-weight ASR stack (Whisper / Parakeet + 0.6B GGUF normalizer); reference-free evals</td>
+              <td class="col-fit">Extracting clean structure from messy real-world sequences and building automated evaluation tools when labels lag or are missing.</td>
+            </tr>
+            <tr>
+              <td class="col-sys">Drift monitoring &amp; vLLM serving economics</td>
+              <td class="col-res">NLP drift detection + OpenTelemetry/Langfuse tracing; 5.5&times; peak throughput on L4 GPUs; ~82% lower GPU cost per 1k calls; ~40&times; pipeline scale</td>
+              <td class="col-fit">Detecting cohort shift early and keeping inference latency and unit cost low enough for real-time underwriting.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <hr class="section-rule" />
+
+      <!-- CALM HUMAN CLOSE -->
+      <section id="contact" class="prose">
+        <p>
+          That is the core idea. If this overlaps with how you are thinking about lending models at Cars24, I would love to help build it. Even outside hiring, I would enjoy comparing notes on closed-loop evaluation and sequence post-training.
+        </p>
+
+        <div class="signature">
+          <span class="sig-name">Aniket Nikam</span>
+          <span class="sep">&middot;</span>
+          <a href="https://www.linkedin.com/in/nikamaniket" target="_blank" rel="noopener noreferrer">LinkedIn</a>
+          <span class="sep">&middot;</span>
+          <a href="https://github.com/Anky597" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <span class="sep">&middot;</span>
+          <a href="https://aniket-nikam.netlify.app/" target="_blank" rel="noopener noreferrer">Portfolio</a>
+        </div>
+      </section>
+    </article>
+
+  </main>
+
+  <!-- Minimal Side Scroller (Desktop rail + compact mobile jump toggle) -->
+  <nav id="side-nav" class="side-nav" aria-label="Quick section jump">
+    <button type="button" id="side-nav-toggle" class="side-nav-toggle" aria-expanded="false" aria-controls="side-nav-list">
+      Jump
+    </button>
+    <ul id="side-nav-list" class="side-nav-list">
+      <li><a href="#hook" data-target="hook" class="active">Hook</a></li>
+      <li><a href="#problem" data-target="problem">01 &middot; Problem</a></li>
+      <li><a href="#fig-1" data-target="fig-1">Fig 1 &middot; 718 Paradox</a></li>
+      <li><a href="#stage-data" data-target="stage-data">S1 &middot; Data &amp; Pre-train</a></li>
+      <li><a href="#stage-rl" data-target="stage-rl">S2 &middot; RL &amp; Evals</a></li>
+      <li><a href="#stage-deploy" data-target="stage-deploy">S3 &middot; Deploy &amp; Drift</a></li>
+      <li><a href="#stage-rsi" data-target="stage-rsi">S4 &middot; RSI Loop</a></li>
+      <li><a href="#fig-2" data-target="fig-2">Fig 2 &middot; Lifecycle</a></li>
+      <li><a href="#work" data-target="work">03 &middot; Work</a></li>
+      <li><a href="#contact" data-target="contact">Contact</a></li>
+    </ul>
+  </nav>
+
+  <script src="app.js"></script>
+</body>
+</html>
